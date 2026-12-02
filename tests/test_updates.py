@@ -113,6 +113,16 @@ def test_check_reports_newer_and_current(monkeypatch, tmp_path):
         srv.close()
 
 
+def test_http_errors_have_readable_messages(monkeypatch):
+    srv = Server({})
+    monkeypatch.setenv("MIBPAD_UPDATE_FEED", srv.base + "/manca")
+    try:
+        with pytest.raises(updates.UpdateError, match="Nessuna release"):
+            updates.check()
+    finally:
+        srv.close()
+
+
 def test_check_errors(monkeypatch):
     monkeypatch.setenv("MIBPAD_UPDATE_FEED", "http://127.0.0.1:1/feed")
     with pytest.raises(updates.UpdateError):

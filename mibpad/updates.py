@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,6 +75,12 @@ def _open(url: str, timeout: int = 15):
                                                "Accept": "application/vnd.github+json"})
     try:
         return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise UpdateError("Nessuna release pubblicata (o repository non raggiungibile).") from exc
+        if exc.code in (403, 429):
+            raise UpdateError("GitHub ha limitato le richieste: riprova tra qualche minuto.") from exc
+        raise UpdateError(f"Il server ha risposto con un errore (HTTP {exc.code}).") from exc
     except OSError as exc:
         raise UpdateError(f"Connessione non riuscita: {exc}") from exc
 
