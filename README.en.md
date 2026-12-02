@@ -38,7 +38,9 @@ The interface is in Italian.
   depth, a sticky header with the enclosing `class`/`def`/`if` lines, the scope path in the status bar
 - **SQL formatter** (`Ctrl+Alt+F`): three layouts (block, aligned, river), live preview of the options, keyword
   case, comma position, CTEs, subqueries, joins, `CASE`, `CREATE TABLE`, transactions, comments; whole scripts
-  are split at `;`; procedure/function/trigger bodies are left as they are
+  are split at `;` (or at a new line starting a statement); stored procedure, function and trigger bodies are
+  formatted statement by statement, with `IF`/`WHILE`/`LOOP`/`CASE`/`BEGIN…END` re-indented and
+  `DELIMITER $$` scripts supported; a body with an unrecognised structure is left as it is
 - **Editing:** multi-cursor, column selection, command palette (`Ctrl+Shift+P`), go to file/symbol/line, project
   tree, find in files, folding, bookmarks, snippets with tab stops, word completion, minimap, split view, macros
 - **Git:** gutter marks against HEAD, jump between changes, revert a hunk, diff with HEAD

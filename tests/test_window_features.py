@@ -51,6 +51,22 @@ def test_sql_select_all_formats_every_statement(winenv):
     w.close()
 
 
+def test_sql_select_all_on_a_stored_procedure_script(winenv):
+    w = new_window(winenv)
+    ed = w.editor()
+    ed.set_language("sql")
+    src = ("DELIMITER $$\nCREATE PROCEDURE p()\nBEGIN\n  DECLARE v INT;\n  SET v = (select max(a) from t);\n"
+           "  if v>1 then update t set a=1 where id=2; end if;\nEND$$ DELIMITER;\n")
+    ed.setPlainText(src)
+    ed.selectAll()
+    w.sql_run("format")
+    assert ed.toPlainText() == ("DELIMITER $$\nCREATE PROCEDURE p()\nBEGIN\n    DECLARE v INT;\n    SET v = (\n"
+                                "        SELECT MAX(a)\n        FROM t\n    );\n    IF v > 1 THEN\n        UPDATE t\n"
+                                "        SET a = 1\n        WHERE id = 2;\n    END IF;\nEND$$\nDELIMITER ;\n")
+    assert "istruzioni" in w.statusBar().currentMessage()
+    w.close()
+
+
 def test_sql_inside_code_keeps_base_indent(winenv):
     w = new_window(winenv)
     ed = w.editor()

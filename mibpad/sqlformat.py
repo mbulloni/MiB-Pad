@@ -40,6 +40,8 @@ TEMPORARY TEMP UNLOGGED REPLACE IGNORE DUPLICATE ONLY NEXT PERCENT TIES AUTO_INC
 ENGINE CHARSET COLLATE COMMENT TRUNCATE GRANT REVOKE EXPLAIN ANALYZE LOCK SHARE MODE STRAIGHT_JOIN APPLY
 RANGE UNBOUNDED PRECEDING FOLLOWING CURRENT ROW WITHIN QUALIFY ROLLUP CUBE GROUPING SETS LATERAL
 USE START TRANSACTION WORK SAVEPOINT DESCRIBE SHOW CALL EXEC EXECUTE DECLARE PRINT RENAME TO COLUMN
+DO WHILE LOOP REPEAT UNTIL ELSEIF LEAVE ITERATE HANDLER CURSOR CONTINUE EXIT SQLEXCEPTION SQLWARNING
+SIGNAL RESIGNAL OPEN FETCH CLOSE PROCEDURE FUNCTION TRIGGER DEFINER DETERMINISTIC FOUND
 INT INTEGER BIGINT SMALLINT TINYINT MEDIUMINT DECIMAL NUMERIC FLOAT DOUBLE REAL BOOLEAN BOOL CHAR VARCHAR
 TEXT LONGTEXT MEDIUMTEXT TINYTEXT BLOB LONGBLOB DATE DATETIME TIMESTAMP TIME YEAR JSON JSONB UUID SERIAL
 BIGSERIAL NVARCHAR NCHAR MONEY BIT VARBINARY BINARY CLOB NUMBER VARCHAR2 NVARCHAR2 INTERVAL ZONE
@@ -101,11 +103,16 @@ TOKEN_RE = re.compile(r"""
 """, re.X | re.S)
 
 
-def tokenize(text: str) -> list[Tok]:
+def tokenize(text: str, delim: str = ";") -> list[Tok]:
+    """Token del testo. Con un delimitatore diverso da `;` (DELIMITER $$) questo diventa un token «delim»."""
     out: list[Tok] = []
     pos, nl = 0, False
     n = len(text)
     while pos < n:
+        if delim != ";" and text.startswith(delim, pos):
+            out.append(Tok("delim", delim, pos, pos + len(delim), nl))
+            pos, nl = pos + len(delim), False
+            continue
         m = TOKEN_RE.match(text, pos)
         if not m:
             out.append(Tok("op", text[pos], pos, pos + 1, nl))   # carattere sconosciuto: lo si lascia stare
@@ -269,7 +276,8 @@ class _Formatter:
 
     # -- un'espressione/elenco -------------------------------------------
 
-    def render(self, toks: list[Tok], logic: bool = False, paren_space: bool = False) -> list[str]:
+    def render(self, toks: list[Tok], logic: bool = False, paren_space: bool = False,
+               plain_case: bool = False) -> list[str]:
         """Righe di testo; la prima senza rientro, le altre relative all'inizio della prima."""
         lines = [""]
         prev: Tok | None = None
@@ -336,7 +344,7 @@ class _Formatter:
                 prev, prev2 = toks[j], prev
                 i = j + 1
                 continue
-            if t.kind == "word" and t.text.upper() == "CASE":
+            if t.kind == "word" and t.text.upper() == "CASE" and not plain_case:
                 j = self._case_end(toks, i)
                 cl = self.render_case(toks[i:j + 1])
                 put(cl[0], self.need_space(prev, t, nxt, prev2))
@@ -482,14 +490,20 @@ class _Formatter:
         head, clauses = self.split_clauses(toks)
         lines: list[str] = []
         if head and not clauses:
-            return self.render(head, paren_space=True)
+            return self.render(head, paren_space=self._ddl(head))
         if head:
-            lines.extend(self.render(head, paren_space=True))
+            lines.extend(self.render(head, paren_space=self._ddl(head)))
         disp = [self._kw_text(name, orig) for name, _, orig in clauses]
         width = max((len(d) for d in disp), default=0)
         for (name, ctoks, _), kw in zip(clauses, disp):
             lines.extend(self._emit(name, kw, ctoks, width))
         return lines
+
+    @staticmethod
+    def _ddl(head: list[Tok]) -> bool:
+        """CREATE/ALTER vogliono lo spazio prima della parentesi (`ON t (a)`); DECLARE, CALL, SET no."""
+        first = next((t for t in head if t.kind == "word"), None)
+        return first is not None and first.text.upper() in ("CREATE", "ALTER")
 
     def _kw_text(self, name: str, orig: str) -> str:
         if self.o.keyword_case == "keep":
@@ -582,6 +596,37 @@ class _Formatter:
                     out.append(cont + text if text else "")
         return out
 
+    def alter_table(self, toks: list[Tok]) -> list[str] | None:
+        """ALTER TABLE nome  →  una modifica per riga."""
+        words = [_up(t) for t in toks[:3]]
+        if words[:2] != ["ALTER", "TABLE"]:
+            return None
+        actions = {"ADD", "DROP", "MODIFY", "CHANGE", "ALTER", "RENAME", "ENGINE", "CONVERT", "ALGORITHM", "LOCK",
+                   "AUTO_INCREMENT", "COMMENT", "CHARSET", "COLLATE", "DISABLE", "ENABLE", "ATTACH", "DETACH",
+                   "OWNER", "SET", "WITH", "ADD"}
+        depth = 0
+        start = None
+        for k in range(2, len(toks)):
+            t = toks[k]
+            depth += (t.kind == "(") - (t.kind == ")")
+            if depth == 0 and t.kind == "word" and _up(t) in actions and k > 2:
+                start = k
+                break
+        if start is None:
+            return None
+        parts = _split_commas(toks[start:])
+        if len(parts) < 2 and len(self.render(toks)[0]) <= self.o.max_width:
+            return None
+        head = self.render(toks[:start])
+        lines = [head[0]]
+        index_words = {"KEY", "INDEX", "CONSTRAINT", "FOREIGN", "REFERENCES", "UNIQUE", "PRIMARY", "CHECK"}
+        for k, part in enumerate(parts):
+            al = self.render(part, paren_space=any(_up(t) in index_words for t in part[:8]))
+            if k < len(parts) - 1:
+                al = _suffix(al, ",")
+            lines.extend(self.unit + x for x in al)
+        return lines
+
     # -- CREATE TABLE -----------------------------------------------------
 
     def create_table(self, toks: list[Tok]) -> list[str] | None:
@@ -642,12 +687,9 @@ NOT_PROC = {"TABLE", "VIEW", "INDEX", "DATABASE", "SCHEMA", "SEQUENCE", "TYPE", 
 TRANSACTION_WORDS = {"TRANSACTION", "TRAN", "WORK", "DEFERRED", "IMMEDIATE", "EXCLUSIVE", "ISOLATION"}
 
 
-@dataclass
-class _Stmt:
-    toks: list[Tok]
-    semi: Tok | None = None       # il `;` che chiude l'istruzione
-    verbatim: bool = False        # blocco procedurale: si lascia com'è
-    rest_verbatim: bool = False   # DELIMITER personalizzato: tutto il resto com'è
+PROC_KINDS = {"PROCEDURE", "FUNCTION", "TRIGGER", "PACKAGE", "EVENT"}
+NOT_PROC = {"TABLE", "VIEW", "INDEX", "DATABASE", "SCHEMA", "SEQUENCE", "TYPE", "USER", "ROLE"}
+TRANSACTION_WORDS = {"TRANSACTION", "TRAN", "WORK", "DEFERRED", "IMMEDIATE", "EXCLUSIVE", "ISOLATION"}
 
 
 def _starts_block(toks: list[Tok], k: int) -> bool:
@@ -668,93 +710,558 @@ def _starts_block(toks: list[Tok], k: int) -> bool:
     return False
 
 
-def _split_statements(toks: list[Tok]) -> list[_Stmt]:
-    """Divide in istruzioni al `;`, ma senza spezzare i corpi di procedure/funzioni/trigger."""
+@dataclass
+class _Stmt:
+    toks: list[Tok]
+    semi: Tok | None = None       # il terminatore (`;` o il DELIMITER personalizzato)
+    verbatim: bool = False        # blocco procedurale
+    go: bool = False              # separatore di batch T-SQL (riga con solo GO)
+
+
+# parole che aprono una nuova istruzione quando stanno all'inizio di una riga
+BOUNDARY = {"SELECT", "INSERT", "UPDATE", "DELETE", "DROP", "TRUNCATE", "ALTER", "CREATE", "USE", "GRANT",
+            "REVOKE", "EXEC", "EXECUTE", "COMMIT", "ROLLBACK", "DECLARE", "SET", "WITH", "MERGE", "REPLACE",
+            "CALL", "START", "SAVEPOINT", "RENAME", "SHOW", "DESCRIBE", "EXPLAIN", "PRINT", "BEGIN"}
+# se la parola precedente è una di queste l'istruzione non può essere finita
+DANGLING = {"UNION", "ALL", "INTERSECT", "EXCEPT", "MINUS", "AS", "INTO", "AND", "OR", "NOT", "IN", "EXISTS",
+            "ANY", "SOME", "ON", "USING", "WHERE", "HAVING", "BY", "THEN", "ELSE", "WHEN", "FROM", "JOIN",
+            "SELECT", "DISTINCT", "SET", "VALUES", "LIKE", "BETWEEN", "IS", "CASE", "FOR", "OVER", "WITH",
+            "TABLE", "VIEW", "INDEX", "IF", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "FULL", "NATURAL", "TOP",
+            "LIMIT", "OFFSET", "ORDER", "GROUP", "DEFAULT", "KEY", "REFERENCES", "CONSTRAINT", "ADD", "COLUMN",
+            "TO", "RETURNS", "RETURN", "BEGIN", "DO", "WHILE", "LOOP", "REPEAT", "UPDATE", "DELETE", "INSERT",
+            "REPLACE", "EXEC", "EXECUTE", "EXPLAIN", "ANALYZE", "DECLARE", "DESC", "ASC", "TEMPORARY", "TEMP"}
+COMMENTS = ("lcomment", "bcomment")
+
+
+def _complete_before(prev: Tok | None) -> bool:
+    """La riga precedente può aver chiuso un'istruzione?"""
+    if prev is None:
+        return False
+    if prev.kind in ("(", ",", "op", "."):
+        return False
+    if prev.kind == "word":
+        return prev.text.upper() not in DANGLING
+    return True
+
+
+def _split_statements(toks: list[Tok], custom: bool = False) -> list[_Stmt]:
+    """Divide in istruzioni al terminatore e, con `;`, anche a inizio riga di una nuova istruzione.
+
+    Non spezza i corpi di procedure/funzioni/trigger e riconosce il separatore `GO` di T-SQL.
+    `custom`: il terminatore è un DELIMITER personalizzato, i `;` fanno parte del corpo.
+    """
     out: list[_Stmt] = []
     cur: list[Tok] = []
     depth = block = 0
-    proc = False
+    proc = proc_done = seen_block = False
+    verb = ""
+    seen_main = False
+    prev: Tok | None = None
     i, n = 0, len(toks)
+
+    def flush(semi: Tok | None = None) -> None:
+        nonlocal cur, proc, proc_done, seen_block, depth, block, verb, seen_main, prev
+        if cur or semi is not None:
+            out.append(_Stmt(cur, semi, verbatim=proc))
+        cur, proc, proc_done, seen_block, depth, block, verb, seen_main, prev = [], False, False, False, 0, 0, "", False, None
+
     while i < n:
         t = toks[i]
-        code_start = not any(x.kind not in ("lcomment", "bcomment") for x in cur)
-        if code_start and t.kind == "word":
-            if t.text.upper() == "DELIMITER":
-                arg = toks[i + 1] if i + 1 < n else None
-                if arg is not None and arg.text != ";":
-                    out.append(_Stmt(cur + toks[i:], rest_verbatim=True))
-                    return out
-                j = i + 1
-                while j < n and not toks[j].nl:
-                    j += 1
-                out.append(_Stmt(cur + toks[i:j], verbatim=True))
-                cur, i = [], j
-                continue
+        nxt = toks[i + 1] if i + 1 < n else None
+        code_started = any(x.kind not in COMMENTS for x in cur)
+        up = _up(t)
+
+        if t.kind == "delim":
+            flush(t)
+            i += 1
+            continue
+
+        # separatore di batch T-SQL: una riga con solo GO
+        if up == "GO" and t.nl and (nxt is None or nxt.nl) and depth <= 0 and block <= 0:
+            flush()
+            out.append(_Stmt([t], verbatim=True, go=True))
+            i += 1
+            continue
+
+        # inizio di una nuova istruzione senza `;` davanti
+        if not custom and code_started and t.kind == "word" and t.nl and depth <= 0 and up in BOUNDARY:
+            ends_here = False
+            if proc:
+                ends_here = proc_done and block <= 0 and up != "BEGIN"
+            elif _complete_before(prev):
+                ends_here = True
+                if verb == "WITH" and not seen_main and up in ("SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"):
+                    ends_here = False
+                    seen_main = True
+                elif verb in ("INSERT", "REPLACE") and not seen_main and up in ("SELECT", "WITH", "VALUES"):
+                    ends_here = False
+                    seen_main = True
+                elif up == "SET" and verb in ("UPDATE", "INSERT", "REPLACE"):
+                    ends_here = False
+                elif up == "WITH" and nxt is not None and nxt.kind == "(":
+                    ends_here = False
+            if ends_here:
+                flush()
+                code_started = False
+
+        if not code_started and t.kind == "word":
             proc = _starts_block(toks, i)
+            verb = up
+            seen_main = False
             depth = block = 0
+            proc_done = seen_block = False
+
         if t.kind == "(":
             depth += 1
         elif t.kind == ")":
             depth -= 1
         elif proc and t.kind == "word":
-            u = t.text.upper()
-            nxt = _up(toks[i + 1]) if i + 1 < n else ""
-            if u in ("BEGIN", "CASE"):
+            nxt_up = _up(toks[i + 1]) if i + 1 < n else ""
+            if up in ("BEGIN", "CASE"):
                 block += 1
-            elif u == "END":
-                if nxt in ("IF", "LOOP", "WHILE", "REPEAT", "FOR"):
+                seen_block = seen_block or up == "BEGIN"
+            elif up == "END":
+                if nxt_up in ("IF", "LOOP", "WHILE", "REPEAT", "FOR"):
                     pass
-                elif nxt == "CASE":
+                elif nxt_up == "CASE":
                     block -= 1
                     cur.append(t)
+                    cur.append(toks[i + 1])
+                    prev = toks[i + 1]
                     i += 2
-                    cur.append(toks[i - 1])
+                    proc_done = seen_block and block <= 0
                     continue
                 else:
                     block -= 1
-        if t.kind == ";" and depth <= 0 and block <= 0:
-            out.append(_Stmt(cur, t, verbatim=proc))
-            cur, proc, depth, block = [], False, 0, 0
+                    proc_done = seen_block and block <= 0
+        if t.kind == ";" and depth <= 0 and block <= 0 and not custom:
+            flush(t)
         else:
             cur.append(t)
+            if t.kind not in COMMENTS:
+                prev = t
         i += 1
     if cur:
         out.append(_Stmt(cur, None, verbatim=proc))
     return out
 
 
-def format_sql(text: str, opts: SqlOptions | None = None) -> str:
-    """Formatta uno o più comandi SQL separati da `;`."""
+# ----------------------------------------------- corpo di procedure, funzioni, trigger
+
+
+@dataclass
+class _Item:
+    kind: str                 # stmt | open | mid | arm | close | comment | raw
+    toks: list[Tok] = field(default_factory=list)
+    term: str = ""            # `;` che chiude la riga
+    prefix: str = ""          # etichetta (`ciclo:`)
+    trailing: list[Tok] = field(default_factory=list)
+    raw: list[str] = field(default_factory=list)
+    start: int = 0
+    end: int = 0
+
+
+def _find_kw(toks: list[Tok], i: int, word: str) -> int:
+    """Indice della parola `word` al livello principale (fuori da parentesi e CASE), o -1."""
+    depth = case = 0
+    for j in range(i, len(toks)):
+        t = toks[j]
+        if t.kind == "(":
+            depth += 1
+        elif t.kind == ")":
+            depth -= 1
+        elif t.kind == "word" and depth == 0:
+            u = t.text.upper()
+            if u == "CASE":
+                case += 1
+            elif u == "END" and case > 0:
+                case -= 1
+            elif u == word and case == 0:
+                return j
+    return -1
+
+
+def _collect_statement(toks: list[Tok], i: int) -> tuple[int, bool]:
+    """Fine (esclusa) dell'istruzione che inizia in i, e se ha trovato il `;` (non incluso)."""
+    depth = case = 0
+    declare = _up(toks[i]) == "DECLARE"
+    for j in range(i, len(toks)):
+        t = toks[j]
+        if t.kind == "(":
+            depth += 1
+        elif t.kind == ")":
+            depth -= 1
+        elif t.kind == ";" and depth <= 0 and case <= 0:
+            return j, True
+        elif t.kind == "word" and depth <= 0:
+            u = t.text.upper()
+            if u == "CASE":
+                case += 1
+            elif u == "END":
+                if case > 0:
+                    case -= 1
+                else:
+                    return j, False       # ultima istruzione senza `;`
+            elif u == "BEGIN" and declare and case == 0:
+                return j + 1, False       # DECLARE … HANDLER FOR … BEGIN
+    return len(toks), False
+
+
+def _parse_body(toks: list[Tok]) -> list[_Item] | None:
+    """Spezza `BEGIN … END` in righe logiche. None se la struttura non è quella attesa."""
+    items: list[_Item] = []
+    stack: list[str] = []
+    label = ""
+    i, n = 0, len(toks)
+
+    def add(kind: str, seg: list[Tok], **kw) -> _Item:
+        it = _Item(kind, seg, start=seg[0].start, end=seg[-1].end, **kw)
+        items.append(it)
+        return it
+
+    while i < n:
+        t = toks[i]
+        if t.kind in COMMENTS:
+            if not t.nl and items and items[-1].kind != "comment":
+                items[-1].trailing.append(t)
+                items[-1].end = t.end
+            else:
+                add("comment", [t])
+            i += 1
+            continue
+        if t.kind == ";":
+            if items and not items[-1].term:
+                items[-1].term = ";"
+                items[-1].end = t.end
+            i += 1
+            continue
+        if t.kind != "word":
+            j, semi = _collect_statement(toks, i)
+            seg = toks[i:j]
+            if not seg:
+                return None
+            add("stmt", seg, term=";" if semi else "")
+            i = j + 1 if semi else j
+            continue
+        u = t.text.upper()
+        nxt = toks[i + 1] if i + 1 < n else None
+        if nxt is not None and nxt.kind == "op" and nxt.text == ":" and u not in BOUNDARY and \
+                i + 2 < n and _up(toks[i + 2]) in ("BEGIN", "WHILE", "LOOP", "REPEAT"):
+            label = t.text + ":"
+            i += 2
+            continue
+        if u == "IF":
+            j = _find_kw(toks, i, "THEN")
+            if j < 0:
+                return None
+            add("open", toks[i:j + 1], prefix=label)
+            stack.append("if")
+            i = j + 1
+        elif u == "ELSEIF":
+            j = _find_kw(toks, i, "THEN")
+            if j < 0 or not stack or stack[-1] != "if":
+                return None
+            add("mid", toks[i:j + 1])
+            i = j + 1
+        elif u == "ELSE":
+            if not stack:
+                return None
+            add("arm" if stack[-1] == "case" else "mid", [t])
+            i += 1
+        elif u == "WHEN" and stack and stack[-1] == "case":
+            j = _find_kw(toks, i, "THEN")
+            if j < 0:
+                return None
+            add("arm", toks[i:j + 1])
+            i = j + 1
+        elif u == "WHILE":
+            j = _find_kw(toks, i, "DO")
+            if j < 0:
+                return None
+            add("open", toks[i:j + 1], prefix=label)
+            stack.append("while")
+            i = j + 1
+        elif u in ("LOOP", "REPEAT"):
+            add("open", [t], prefix=label)
+            stack.append(u.lower())
+            i += 1
+        elif u == "UNTIL":
+            j = _find_kw(toks, i, "END")
+            if j < 0 or not stack or stack[-1] != "repeat":
+                return None
+            add("mid", toks[i:j])
+            i = j
+        elif u == "BEGIN":
+            add("open", [t], prefix=label)
+            stack.append("begin")
+            i += 1
+        elif u == "CASE":
+            j = _find_kw(toks, i + 1, "WHEN")
+            if j < 0:
+                return None
+            add("open", toks[i:j], prefix=label)
+            stack.append("case")
+            i = j
+        elif u == "END":
+            what = _up(nxt) if nxt is not None else ""
+            kind = {"IF": "if", "WHILE": "while", "LOOP": "loop", "REPEAT": "repeat", "CASE": "case"}.get(what)
+            if kind is None:
+                kind, seg = "begin", [t]
+                i += 1
+            else:
+                seg = [t, nxt]
+                i += 2
+            if i < n and toks[i].kind == "word" and _up(toks[i]) not in BOUNDARY and kind != "begin" \
+                    and not toks[i].nl:
+                seg.append(toks[i])        # END WHILE etichetta
+                i += 1
+            if not stack or stack.pop() != kind:
+                return None
+            add("close", seg)
+            if not stack:
+                if i < n and toks[i].kind == ";":
+                    items[-1].term = ";"
+                    items[-1].end = toks[i].end
+                    i += 1
+                break
+        else:
+            j, semi = _collect_statement(toks, i)
+            seg = toks[i:j]
+            if not seg:
+                return None
+            if _up(seg[0]) == "DECLARE" and _up(seg[-1]) == "BEGIN" and not semi:
+                add("open", seg)
+                stack.append("begin")
+                i = j
+                continue
+            add("stmt", seg, term=";" if semi else "")
+            i = j + 1 if semi else j
+        label = ""
+        if i > 0 and toks[i - 1].kind == ";":
+            pass
+    if stack:
+        return None
+    return items
+
+
+def _shift_comment(text: str, indent: str, orig_col: int) -> list[str]:
+    """Righe di un commento spostato: la prima va a `indent`, le altre seguono lo stesso scarto."""
+    delta = len(indent) - orig_col
+    lines = text.split("\n")
+    out = [indent + lines[0]]
+    for ln in lines[1:]:
+        if delta > 0:
+            out.append(" " * delta + ln if ln.strip() else ln)
+        else:
+            k = 0
+            while k < -delta and k < len(ln) and ln[k] in " \t":
+                k += 1
+            out.append(ln[k:])
+    return out
+
+
+def format_proc(st: _Stmt, src: str, f: "_Formatter", report: "FormatResult") -> list[str] | None:
+    """Corpo di una procedura/funzione/trigger: ogni istruzione formattata, blocchi rientrati."""
+    toks = st.toks
+    k = 0
+    while k < len(toks) and toks[k].kind in COMMENTS:
+        k += 1
+    if k >= len(toks):
+        return None
+    depth = 0
+    h = None
+    for j in range(k, len(toks)):
+        t = toks[j]
+        depth += (t.kind == "(") - (t.kind == ")")
+        if depth == 0 and t.kind == "word" and t.text.upper() == "BEGIN":
+            h = j
+            break
+    if h is None or h == k:
+        return None
+    body = _parse_body(toks[h:])
+    if body is None:
+        return None
+    head = _Item("raw", toks[:h], start=toks[0].start, end=toks[h - 1].end)
+    header = src[toks[k].start:toks[h - 1].end]
+    if f.o.keyword_case != "keep":
+        header = change_keyword_case(header, f.o.keyword_case, f.o.function_case)
+    head.raw = [ln.rstrip() for ln in header.split("\n")]
+    pre = [_Item("comment", [t], start=t.start, end=t.end) for t in toks[:k]]
+    items = pre + [head] + body
+
+    unit = f.unit
+    lines: list[str] = []
+    depth = 0
+    arms: list[bool] = []   # per ogni CASE aperto: un ramo WHEN/ELSE è aperto?
+    prev_end: int | None = None
+    for it in items:
+        if prev_end is not None and src.count("\n", prev_end, it.start) >= 2 and lines and lines[-1] != "":
+            lines.append("")
+        prev_end = it.end
+        if it.kind == "open" and it.toks and _up(it.toks[0]) == "CASE":
+            ind = unit * depth
+            first = it
+        if it.kind == "close":
+            if it.toks and len(it.toks) > 1 and _up(it.toks[1]) == "CASE":
+                if arms and arms.pop():
+                    depth -= 1
+            depth = max(0, depth - 1)
+            level = depth
+        elif it.kind == "mid":
+            level = max(0, depth - 1)
+        elif it.kind == "arm":
+            if arms and arms[-1]:
+                depth -= 1
+            level = depth
+        else:
+            level = depth
+        ind = unit * level
+
+        if it.kind == "raw":
+            lines.extend(it.raw)
+            continue
+        if it.kind == "comment":
+            t = it.toks[0]
+            col = t.start - (src.rfind("\n", 0, t.start) + 1)
+            lines.extend(_shift_comment(t.text.rstrip(), ind, col))
+            continue
+        if it.kind == "stmt":
+            made = f.create_table(it.toks) or f.alter_table(it.toks) or f.query(it.toks)
+            report.inside += 1
+            if _up(it.toks[0]) == "DECLARE" and len(made) > 1:
+                made = [made[0]] + [unit + x if x else x for x in made[1:]]   # cursore: la SELECT sotto
+        else:
+            # CASE / END CASE come istruzioni non sono espressioni: niente impaginazione di CASE…END
+            made = f.render(it.toks, plain_case=it.kind in ("open", "close", "arm") and
+                            _up(it.toks[0]) in ("CASE", "END"))
+            if it.prefix:
+                made[0] = it.prefix + " " + made[0]
+        if it.term:
+            made = _suffix(made, it.term)
+        made = [x.replace("\x00", "") for x in made]
+        if it.trailing:
+            made[-1] += "".join("  " + c.text.rstrip() if c.kind == "lcomment" else " " + c.text for c in it.trailing)
+        lines.extend(ind + x if x else x for x in made)
+        if it.kind == "open":
+            depth += 1
+            if _up(it.toks[0]) == "CASE":
+                arms.append(False)
+        elif it.kind == "arm":
+            depth += 1
+            if arms:
+                arms[-1] = True
+    return lines
+
+
+@dataclass
+class FormatResult:
+    text: str
+    formatted: int = 0   # istruzioni formattate (le procedure contano una volta, più quelle del corpo in `inside`)
+    inside: int = 0      # istruzioni formattate dentro corpi di procedure/funzioni/trigger
+    verbatim: int = 0    # blocchi lasciati com'erano (struttura non riconosciuta)
+    failed: int = 0      # istruzioni lasciate com'erano per un errore del formattatore
+
+
+def _delim_re(delim: str) -> re.Pattern:
+    """Direttiva `DELIMITER x`: a inizio riga oppure subito dopo il terminatore corrente (`END$$ DELIMITER ;`)."""
+    return re.compile(rf"(?:^|(?<={re.escape(delim)}))[ \t]*DELIMITER(?:[ \t]+|(?=[^\w\s]))(\S+)[ \t]*$",
+                      re.I | re.M)
+
+
+def _segments(text: str) -> list[tuple[str, str, str]]:
+    """Divide il testo alle direttive `DELIMITER x`: [(tipo, testo, delimitatore)]."""
+    segs: list[tuple[str, str, str]] = []
+    pos, delim = 0, ";"
+    while True:
+        m = _delim_re(delim).search(text, pos)
+        if not m:
+            break
+        if m.start() > pos:
+            segs.append(("code", text[pos:m.start()], delim))
+        delim = m.group(1)
+        segs.append(("directive", f"DELIMITER {delim}", delim))
+        pos = m.end()
+    if pos < len(text):
+        segs.append(("code", text[pos:], delim))
+    return segs
+
+
+def _format_segment(seg: str, delim: str, f: "_Formatter", res: FormatResult) -> list[str]:
+    custom = delim != ";"
+    toks = tokenize(seg, delim)
+    chunks: list[str] = []
+    for st in _split_statements(toks, custom):
+        if not st.toks and st.semi is None:
+            continue
+        if st.go:
+            if chunks:
+                chunks[-1] += "\n" + st.toks[0].text
+            else:
+                chunks.append(st.toks[0].text)
+            continue
+        last = st.toks[-1].end if st.toks else 0
+        end = st.semi.end if st.semi else last
+        term = ""
+        if st.semi is not None:
+            term = st.semi.text
+            if custom and st.semi.start != last:
+                term = " " + term
+        start = st.toks[0].start if st.toks else st.semi.start
+        try:
+            if st.verbatim:
+                lines = format_proc(st, seg, f, res)
+                if lines is None:
+                    chunks.append(seg[start:end])
+                    res.verbatim += 1
+                    continue
+                lines[-1] += term
+                chunks.append("\n".join(lines))
+                res.formatted += 1
+                continue
+            lead: list[str] = []
+            body = list(st.toks)
+            while body and body[0].kind in COMMENTS:
+                lead.append(body[0].text.rstrip())
+                body.pop(0)
+            lines = list(lead)
+            if body:
+                lines.extend(f.create_table(body) or f.alter_table(body) or f.query(body))
+            if term and lines:
+                lines = _suffix(lines, term)
+            chunks.append("\n".join(lines).replace("\x00", ""))
+            res.formatted += 1 if body else 0
+        except Exception:  # un costrutto imprevisto: l'istruzione resta com'era
+            chunks.append(seg[start:end])
+            res.failed += 1
+    return chunks
+
+
+def format_sql_ex(text: str, opts: SqlOptions | None = None) -> FormatResult:
+    """Formatta uno o più comandi SQL; un'istruzione che dà errore non blocca le altre."""
     o = opts or SqlOptions()
     f = _Formatter(o)
-    toks = tokenize(text)
-    if not toks:
-        return text
-    chunks: list[str] = []
-    for st in _split_statements(toks):
-        if not st.toks:
-            continue
-        if st.rest_verbatim:
-            chunks.append(text[st.toks[0].start:].strip("\n"))
-            break
-        if st.verbatim:
-            end = st.semi.end if st.semi else st.toks[-1].end
-            chunks.append(text[st.toks[0].start:end])
-            continue
-        lead: list[str] = []
-        body = list(st.toks)
-        while body and body[0].kind in ("lcomment", "bcomment"):
-            lead.append(body[0].text.rstrip())
-            body.pop(0)
-        lines = list(lead)
-        if body:
-            lines.extend(f.create_table(body) or f.query(body))
-        if st.semi is not None and lines:
-            lines = _suffix(lines, ";")
-        chunks.append("\n".join(lines))
+    res = FormatResult(text)
+    if not text.strip():
+        return res
+    parts: list[tuple[str, bool]] = []
+    for kind, seg, delim in _segments(text):
+        if kind == "directive":
+            parts.append((seg, True))
+        else:
+            parts.extend((c, False) for c in _format_segment(seg, delim, f, res))
     sep = "\n" * (o.blank_lines + 1)
-    result = sep.join(chunks).replace("\x00", "")
-    return result + ("\n" if text.endswith("\n") and not result.endswith("\n") else "")
+    out = ""
+    for k, (chunk, directive) in enumerate(parts):
+        if k:
+            out += "\n" if (directive or parts[k - 1][1]) else sep
+        out += chunk
+    res.text = out + ("\n" if text.endswith("\n") and not out.endswith("\n") else "")
+    return res
+
+
+def format_sql(text: str, opts: SqlOptions | None = None) -> str:
+    """Formatta uno o più comandi SQL separati da `;` (o da inizio riga)."""
+    return format_sql_ex(text, opts).text
 
 
 def compact_sql(text: str, opts: SqlOptions | None = None) -> str:
@@ -803,13 +1310,23 @@ def change_keyword_case(text: str, mode: str, function_mode: str | None = None) 
 
 
 def statement_range(text: str, offset: int) -> tuple[int, int]:
-    """Intervallo (inizio, fine) dell'istruzione che contiene `offset`, delimitata da `;`."""
-    toks = tokenize(text)
-    start = 0
-    stmts = _split_statements(toks)
-    for st in stmts:
-        end = st.semi.end if st.semi else (st.toks[-1].end if st.toks else start)
-        if offset < end or st is stmts[-1]:
-            return start, (len(text) if st.semi is None else end)
-        start = end
+    """Intervallo (inizio, fine) dell'istruzione che contiene `offset` (terminatore compreso)."""
+    base = 0
+    for kind, seg, delim in _segments(text):
+        # i segmenti sono sottostringhe consecutive tranne le direttive DELIMITER, che si saltano
+        idx = text.find(seg, base)
+        if idx < 0:
+            continue
+        end_seg = idx + len(seg)
+        if kind == "code" and idx <= offset <= end_seg:
+            custom = delim != ";"
+            stmts = _split_statements(tokenize(seg, delim), custom)
+            start = 0
+            for st in stmts:
+                last = st.semi.end if st.semi else (st.toks[-1].end if st.toks else start)
+                if offset - idx < last or st is stmts[-1]:
+                    return idx + start, idx + (len(seg) if st.semi is None else last)
+                start = last
+            return idx, end_seg
+        base = end_seg
     return 0, len(text)

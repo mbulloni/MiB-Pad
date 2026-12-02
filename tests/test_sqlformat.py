@@ -151,7 +151,7 @@ FROM t"""
 def test_multiple_statements_and_procedures_untouched():
     assert fmt("select 1; select 2;") == "SELECT 1;\n\nSELECT 2;"
     sp = "create procedure p() begin select 1; end;\nselect 2;"
-    assert fmt(sp) == "create procedure p() begin select 1; end;\n\nSELECT 2;"
+    assert fmt(sp) == "CREATE PROCEDURE p()\nBEGIN\n    SELECT 1;\nEND;\n\nSELECT 2;"
 
 
 def test_between_and_not_split_as_logic():
@@ -220,9 +220,9 @@ def test_script_with_transaction_and_procedures_formats_every_other_statement():
     assert "BEGIN;" in out and "\nSELECT\n    a,\n    b\nFROM t\nWHERE x = 1;" in out
     assert "UPDATE t\nSET a = 1\nWHERE id = 3" in out
     assert "SELECT 8;" in out and "COMMIT;" in out
-    # procedure e funzione (anche con $$ … $$) restano esattamente come erano
-    assert ("create procedure p(in x int) begin if x>1 then select 1; end if; "
-            "select case when x>1 then 1 else 0 end; end;") in out
+    # il corpo della procedura è formattato; una funzione col corpo tra $$ … $$ resta com'era
+    assert "CREATE PROCEDURE p(IN x INT)\nBEGIN\n    IF x > 1 THEN\n        SELECT 1;\n    END IF;" in out
+    assert "    SELECT CASE WHEN x > 1 THEN 1 ELSE 0 END;\nEND;" in out
     assert "create function f() returns int as $$ select 1; $$ language sql;" in out
     assert "/* ordini */\nSELECT o.id\nFROM orders o;" in out
     assert fmt(out) == out
@@ -234,15 +234,168 @@ def test_start_transaction_and_anonymous_block():
     assert fmt("select 2; " + blk + " select 3;") == "SELECT 2;\n\nbegin select 1; end;\n\nSELECT 3;"
 
 
-def test_custom_delimiter_keeps_rest():
-    src = "select 1;\ndelimiter //\ncreate procedure p() begin select 2; end //\nselect 3 //"
-    out = fmt(src)
-    assert out.startswith("SELECT 1;") and out.endswith("select 3 //")
+def test_custom_delimiter_formats_inside():
+    src = "select 1;\ndelimiter //\ncreate procedure p() begin select 2; end //\nselect 3 //\ndelimiter ;\nselect 4;"
+    assert fmt(src) == ("SELECT 1;\nDELIMITER //\nCREATE PROCEDURE p()\nBEGIN\n    SELECT 2;\nEND //\n\n"
+                        "SELECT 3 //\nDELIMITER ;\nSELECT 4;")
+
+
+def test_delimiter_on_the_same_line_as_the_terminator():
+    out = fmt("DELIMITER $$\ncreate procedure p() begin select 1; end$$ delimiter;\nselect 2;")
+    assert out == "DELIMITER $$\nCREATE PROCEDURE p()\nBEGIN\n    SELECT 1;\nEND$$\nDELIMITER ;\nSELECT 2;"
 
 
 def test_statement_range_with_procedure():
     text = "select 1;\ncreate procedure p() begin select 2; end;\nselect 3;"
     a, b = statement_range(text, text.index("select 2"))
     assert text[a:b].strip().startswith("create procedure") and text[a:b].strip().endswith("end;")
+    t2 = "delimiter //\nselect 1//\nselect 2//\ndelimiter ;\nselect 3;"
+    a, b = statement_range(t2, t2.index("select 2"))
+    assert t2[a:b].strip() == "select 2//"
     a, b = statement_range(text, len(text) - 2)
     assert text[a:b].strip() == "select 3;"
+
+
+PROC = """create procedure p(in n int)
+begin
+  declare done int default 0;
+  declare cur cursor for select id from t where x=1;
+  declare continue handler for not found set done=1;
+  -- apri il cursore
+  open cur;
+  read_loop: loop
+    fetch cur into v; -- prossimo
+    if done=1 then leave read_loop; elseif n=0 then set n=1; else set n=2; end if;
+    case when v>1 then update t set a=1 where id=v; else delete from t where id=v; end case;
+  end loop;
+  while n<3 do set n=n+1; end while;
+  repeat set n=n+1; until n>5 end repeat;
+  close cur;
+end"""
+
+
+def test_procedure_control_flow_is_reindented():
+    out = fmt(PROC)
+    assert out == """CREATE PROCEDURE p(IN n INT)
+BEGIN
+    DECLARE done INT DEFAULT 0;
+    DECLARE cur CURSOR FOR
+        SELECT id
+        FROM t
+        WHERE x = 1;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND
+        SET done = 1;
+    -- apri il cursore
+    OPEN cur;
+    read_loop: LOOP
+        FETCH cur INTO v;  -- prossimo
+        IF done = 1 THEN
+            LEAVE read_loop;
+        ELSEIF n = 0 THEN
+            SET n = 1;
+        ELSE
+            SET n = 2;
+        END IF;
+        CASE
+            WHEN v > 1 THEN
+                UPDATE t
+                SET a = 1
+                WHERE id = v;
+            ELSE
+                DELETE FROM t
+                WHERE id = v;
+        END CASE;
+    END LOOP;
+    WHILE n < 3 DO
+        SET n = n + 1;
+    END WHILE;
+    REPEAT
+        SET n = n + 1;
+    UNTIL n > 5
+    END REPEAT;
+    CLOSE cur;
+END"""
+    assert fmt(out) == out
+
+
+def test_procedure_keeps_blank_lines_and_shifts_block_comments():
+    src = "create procedure q()\nbegin\n\n  /* uno\n     due */\n  select 1;\n\n\n  select 2;\nend;"
+    assert fmt(src) == ("CREATE PROCEDURE q()\nBEGIN\n\n    /* uno\n       due */\n    SELECT 1;\n\n"
+                        "    SELECT 2;\nEND;")
+
+
+def test_procedure_result_has_the_same_tokens_as_the_source():
+    """La formattazione cambia solo spazi, a capo e maiuscole delle parole chiave."""
+    from mibpad import sqlformat as sf
+
+    def sig(text):
+        out = []
+        for kind, seg, d in sf._segments(text):
+            for tok in sf.tokenize(seg, d):
+                if tok.kind in ("lcomment", "bcomment"):
+                    continue
+                out.append((tok.kind, tok.text.upper() if tok.kind == "word" else tok.text))
+        return out
+    for src in (PROC, SCRIPT, BIG, "delimiter //\n" + PROC + " //\ndelimiter ;"):
+        assert sig(fmt(src)) == sig(src)
+
+
+def test_unsupported_procedure_is_left_alone_but_rest_is_formatted():
+    r = sf_ex("create procedure t1 @x int as begin if @x > 1 select 1 else select 2 end\nselect 5")
+    assert r.verbatim == 1 and r.text.endswith("SELECT 5")
+    assert r.text.startswith("create procedure t1 @x int as begin if @x > 1 select 1 else select 2 end")
+
+
+def sf_ex(sql, **kw):
+    from mibpad.sqlformat import format_sql_ex
+    return format_sql_ex(sql, SqlOptions(**kw))
+
+
+def test_statements_without_semicolons_are_separated():
+    out = fmt("select a from t\n\nselect b from u\n\nupdate x set a=1\nwhere id=2\n\ndelete from y")
+    assert out == ("SELECT a\nFROM t\n\nSELECT b\nFROM u\n\nUPDATE x\nSET a = 1\nWHERE id = 2\n\nDELETE FROM y")
+    # continuazioni a inizio riga che NON sono nuove istruzioni
+    assert fmt("insert into t (a)\nselect 1\n\ninsert into u values (1)") == (
+        "INSERT INTO t (a)\nSELECT 1\n\nINSERT INTO u\nVALUES (1)")
+    assert fmt("with c as (select 1)\nselect * from c\n\nselect 2") == (
+        "WITH c AS (\n    SELECT 1\n)\nSELECT *\nFROM c\n\nSELECT 2")
+    assert fmt("create view v as\nselect 1\n\nselect 2") == "CREATE VIEW v AS\nSELECT 1\n\nSELECT 2"
+    assert fmt("select 1\nunion all\nselect 2\n\nselect 3") == "SELECT 1\nUNION ALL\nSELECT 2\n\nSELECT 3"
+    assert fmt("update t\nset a = 1\nwhere id = 3\nselect 9") == "UPDATE t\nSET a = 1\nWHERE id = 3\n\nSELECT 9"
+
+
+def test_tsql_go_separator():
+    assert fmt("select 1\ngo\nselect 2\ngo") == "SELECT 1\ngo\n\nSELECT 2\ngo"
+
+
+def test_alter_table_one_change_per_line():
+    out = fmt("alter table t add column c varchar(10) not null, add key k (c), drop column d;")
+    assert out == ("ALTER TABLE t\n    ADD COLUMN c VARCHAR(10) NOT NULL,\n    ADD KEY k (c),\n    DROP COLUMN d;")
+
+
+def test_a_failing_statement_does_not_block_the_others(monkeypatch):
+    from mibpad import sqlformat as sf
+    real = sf._Formatter.query
+
+    def boom(self, toks):
+        if any(t.text == "boom" for t in toks):
+            raise RuntimeError("costrutto imprevisto")
+        return real(self, toks)
+    monkeypatch.setattr(sf._Formatter, "query", boom)
+    r = sf_ex("select a from t; select boom from t; select c from u;")
+    assert r.failed == 1 and r.formatted == 2
+    assert "select boom from t;" in r.text and "SELECT a\nFROM t;" in r.text and "SELECT c\nFROM u;" in r.text
+
+
+def test_large_procedure_is_fast_and_idempotent():
+    import time
+    body = "\n".join(
+        f"  insert into log_{i} (a, b, c) select x.a, y.b, count(*) from tab_{i} x join other y on y.id = x.id "
+        f"where x.k = {i} and (y.z > 1 or y.z is null) group by x.a, y.b;\n"
+        f"  if v = {i} then update t set a = {i} where id = {i}; end if;" for i in range(800))
+    src = "DELIMITER $$\ncreate procedure big()\nbegin\n" + body + "\nend$$\nDELIMITER ;\n"
+    t0 = time.time()
+    r = sf_ex(src)
+    assert time.time() - t0 < 5
+    assert r.verbatim == 0 and r.failed == 0 and r.inside == 1600
+    assert sf_ex(r.text).text == r.text

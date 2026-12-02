@@ -100,8 +100,15 @@ WHERE a.x = 1                                       AND a.y = 2
 Gestisce SELECT/INSERT/UPDATE/DELETE, JOIN con ON, sottoquery, CTE (`WITH`), UNION, `CASE`, funzioni con molti
 argomenti, `CREATE TABLE` con tipi allineati, transazioni, commenti `--` e `/* */`. Opzioni: maiuscole/minuscole
 di parole chiave e funzioni, virgola a fine o inizio riga, larghezza massima, righe vuote tra le istruzioni.
-Inoltre «Comprimi su una riga» e «Parole chiave MAIUSCOLE/minuscole». I corpi di `CREATE PROCEDURE`,
-`FUNCTION`, `TRIGGER` e dei blocchi `BEGIN … END` (anche con `$$ … $$`) restano come sono.
+Inoltre «Comprimi su una riga» e «Parole chiave MAIUSCOLE/minuscole».
+
+**Stored procedure, funzioni, trigger.** Il corpo viene formattato istruzione per istruzione fino al `;`;
+`IF/ELSEIF/ELSE`, `WHILE`, `LOOP`, `REPEAT`, `CASE`, `BEGIN … END`, cursori e gestori (`DECLARE`) vengono rientrati,
+commenti e righe vuote restano dove sono. Funziona con `DELIMITER $$ … $$`, anche con `END$$ DELIMITER;` sulla stessa
+riga. Se il corpo ha una struttura non riconosciuta (es. T-SQL con `IF` senza `THEN`, corpo tra `$$ … $$` di
+PostgreSQL) quel blocco resta com'era e il resto dello script viene formattato lo stesso. La barra di stato dice
+quante istruzioni sono state formattate. Le istruzioni sono separate anche senza `;` (nuova riga che inizia con
+`SELECT`, `INSERT`…) e `GO` di T-SQL fa da separatore.
 
 ## Scorciatoie principali
 

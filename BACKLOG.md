@@ -47,4 +47,4 @@
 - Le sostituzioni nei file scrivono su disco senza anteprima/annulla
 - Nella vista divisa il folding è disattivato (i blocchi nascosti sono condivisi tra le due viste)
 - Le macro registrano tasti e voci di menu, non i clic del mouse
-- Il formattatore SQL lascia com'è il corpo di `CREATE PROCEDURE/FUNCTION/TRIGGER` e dei blocchi `BEGIN…END` (anche con `$$…$$`); con un `DELIMITER` diverso da `;` lascia com'è tutto il resto dello script
+- Il formattatore SQL formatta il corpo delle procedure in stile MySQL/MariaDB (`IF … THEN`, `END IF`); T-SQL con `IF` senza `THEN`, PL/SQL e corpi tra `$$…$$` di PostgreSQL restano com'erano

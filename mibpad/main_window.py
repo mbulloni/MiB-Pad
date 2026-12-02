@@ -1238,6 +1238,21 @@ class MainWindow(QMainWindow):
     def _sql_options(self, ed: CodeEditor) -> sqlformat.SqlOptions:
         return sqlformat.SqlOptions(unit=ed.style_.unit, **self.sql)
 
+    @staticmethod
+    def _sql_report(report, base: str) -> str:
+        """Dice quante istruzioni sono state formattate e quali no, e perché."""
+        if report is None:
+            return base
+        parts = [f"{base}: {report.formatted + report.inside} istruzioni"]
+        if report.inside:
+            parts.append(f"{report.inside} nel corpo di procedure, funzioni o trigger")
+        if report.verbatim:
+            parts.append(f"{report.verbatim} blocchi procedurali non riconosciuti lasciati com'erano "
+                         "(es. T-SQL con IF senza THEN)")
+        if report.failed:
+            parts.append(f"{report.failed} non formattate per un costrutto non riconosciuto")
+        return ", ".join(parts)
+
     def sql_run(self, kind: str) -> None:
         ed = self.editor()
         if not ed:
@@ -1258,8 +1273,10 @@ class MainWindow(QMainWindow):
         lead = chunk[:len(chunk) - len(chunk.lstrip())]
         trail = chunk[len(chunk.rstrip()):]
         opts = self._sql_options(ed)
+        report = None
         if kind in ("format", "statement"):
-            res = sqlformat.format_sql(core, opts)
+            report = sqlformat.format_sql_ex(core, opts)
+            res = report.text
         elif kind == "compact":
             res = sqlformat.compact_sql(core, opts)
         else:
@@ -1274,7 +1291,7 @@ class MainWindow(QMainWindow):
                 res = "\n".join([first] + [base + x if x else x for x in rest])
         new = lead + res + trail
         if new == chunk:
-            self.statusBar().showMessage("SQL già formattato", 3000)
+            self.statusBar().showMessage(self._sql_report(report, "SQL già formattato"), 6000)
             return
         c = QTextCursor(ed.document())
         c.beginEditBlock()
@@ -1284,7 +1301,7 @@ class MainWindow(QMainWindow):
         c.endEditBlock()
         c.setPosition(min(a + len(new), ed.document().characterCount() - 1))
         ed.setTextCursor(c)
-        self.statusBar().showMessage("SQL formattato", 3000)
+        self.statusBar().showMessage(self._sql_report(report, "SQL formattato"), 8000)
 
     # ---------------------------------------------------------------- macro
 

@@ -1,5 +1,20 @@
 # Novità
 
+## 0.4.1
+- Formattatore SQL: ora formatta anche **dentro** le stored procedure, le funzioni e i trigger. Ogni istruzione
+  del corpo viene formattata fino al `;`, i blocchi `IF/ELSEIF/ELSE`, `WHILE`, `LOOP`, `REPEAT`, `CASE`,
+  `BEGIN…END` e le `DECLARE` (cursori, gestori) vengono rientrati, commenti e righe vuote restano dove sono.
+  Prima un `DELIMITER $$` o un `CREATE PROCEDURE` faceva lasciare intatto tutto lo script: per questo funzionava
+  solo selezionando piccole porzioni
+- Gli script con `DELIMITER` personalizzato (anche `END$$ DELIMITER;` sulla stessa riga) sono gestiti, `DELIMITER ;`
+  viene scritto su una riga propria
+- Istruzioni separate anche senza `;` (nuova riga che inizia con SELECT, INSERT, UPDATE…) e separatore `GO` di T-SQL
+- `ALTER TABLE` con una modifica per riga; `CALL`, `DECLARE` e tipi senza spazio prima della parentesi
+- Un'istruzione che il formattatore non capisce resta com'era e non blocca le altre; la barra di stato dice quante
+  istruzioni sono state formattate e quali no
+- Verificato su uno script reale da 5.900 righe: 548 istruzioni formattate in 0,2 secondi, stesso codice token per token
+- «Cerca aggiornamenti…» spiega quando non c'è ancora nessuna release invece di «HTTP 404»
+
 ## 0.4.0
 - Aggiornamenti integrati: all'avvio (al massimo ogni 6 ore) e da «? › Cerca aggiornamenti…» MiB-Pad confronta
   la versione con l'ultima release su GitHub; con «Aggiorna ora» scarica l'archivio, ne verifica il checksum
