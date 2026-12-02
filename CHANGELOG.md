@@ -1,5 +1,16 @@
 # Novità
 
+## 0.4.3
+- Cerca e sostituisci con regex corretto: ora lavora sul testo intero, quindi funzionano i modelli su più righe e
+  `\n` / `\r\n` nel campo «Cerca» (prima non combaciavano mai) e `;` → `;\r\n` inserisce davvero un a capo
+  (prima finiva come testo letterale)
+- Nella sostituzione in modalità regex: `\n`, `\r\n` (a capo), `\t`, `\\`, gruppi `\1` `$1` `${1}` `\g<nome>`;
+  gruppi con nome anche alla maniera `(?<nome>…)`
+- «Sostituisci tutto» agisce su tutto il documento, o solo sulla selezione se la selezione l'hai fatta tu
+  (non quando è solo la corrispondenza corrente evidenziata mentre scrivi); un solo passo di annulla
+- Le corrispondenze su più righe vengono evidenziate; «Cerca nei file» accetta modelli con a capo e, nella
+  sostituzione, `\r\n` vale CR LF reale
+
 ## 0.4.2
 - Formattatore SQL: **Comprimi / espandi** (`Ctrl+Alt+K`) alterna tra una riga per istruzione e il testo formattato;
   «Espandi (annulla la compressione)» rimette l'impaginazione, e `Ctrl+Z` annulla in un solo passo

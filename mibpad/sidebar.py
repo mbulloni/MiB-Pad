@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileSystemModel, QHBoxLayout, QInputD
                                QMenu, QMessageBox, QPushButton, QTreeView, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
+from . import findutil
 from .textops import BINARY_EXT, IGNORED_DIRS, looks_binary
 
 
@@ -145,6 +146,7 @@ class SearchWorker(QThread):
     def __init__(self, root: str, pattern: re.Pattern, globs: list[str]):
         super().__init__()
         self.root, self.pattern, self.globs = root, pattern, globs
+        self.multiline = bool(re.search(r"\\[nr]|\n|\\s|\[\^", pattern.pattern))
         self._stop = False
 
     def stop(self) -> None:
@@ -179,13 +181,25 @@ class SearchWorker(QThread):
                     continue
                 text = data.decode("utf-8", errors="replace")
                 hits = []
-                for n, line in enumerate(text.split("\n"), 1):
-                    for m in self.pattern.finditer(line):
-                        hits.append((n, m.start(), line.strip()[:200]))
+                if self.multiline:
+                    # il pattern contiene un a capo: si cerca sul testo intero
+                    for m in self.pattern.finditer(text):
+                        if m.end() == m.start():
+                            continue
+                        start = text.rfind("\n", 0, m.start()) + 1
+                        end = text.find("\n", m.start())
+                        line = text[start:end if end >= 0 else len(text)]
+                        hits.append((text.count("\n", 0, m.start()) + 1, m.start() - start, line.strip()[:200]))
                         if len(hits) >= 300:
                             break
-                    if len(hits) >= 300:
-                        break
+                else:
+                    for n, line in enumerate(text.split("\n"), 1):
+                        for m in self.pattern.finditer(line):
+                            hits.append((n, m.start(), line.strip()[:200]))
+                            if len(hits) >= 300:
+                                break
+                        if len(hits) >= 300:
+                            break
                 if hits:
                     files += 1
                     matches += len(hits)
@@ -252,11 +266,9 @@ class FindInFiles(QWidget):
         text = self.query.text()
         if not text:
             return None
-        pat = text if self.regex.isChecked() else re.escape(text)
-        if self.word.isChecked():
-            pat = rf"\b(?:{pat})\b"
         try:
-            return re.compile(pat, 0 if self.case.isChecked() else re.IGNORECASE)
+            return findutil.compile_pattern(text, regex=self.regex.isChecked(), case=self.case.isChecked(),
+                                            word=self.word.isChecked(), crlf=True)
         except re.error as exc:
             self.info.setText(f"regex non valida: {exc}")
             return None
@@ -323,7 +335,6 @@ class FindInFiles(QWidget):
         if r != QMessageBox.StandardButton.Yes:
             return
         repl = self.repl.text()
-        template = repl if self.regex.isChecked() else repl.replace("\\", "\\\\")
         changed, total = [], 0
         for p in paths:
             try:
@@ -331,7 +342,7 @@ class FindInFiles(QWidget):
                 text = raw.decode("utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
-            new, n = pat.subn(template, text)
+            new, n = pat.subn(lambda m: findutil.expand(m, repl, regex=self.regex.isChecked(), crlf=True), text)
             if n and new != text:
                 Path(p).write_bytes(new.encode("utf-8"))
                 changed.append(p)

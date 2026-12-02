@@ -10,7 +10,7 @@ from PySide6.QtGui import (QColor, QFont, QFontDatabase, QGuiApplication, QImage
                            QTextDocument, QTextFormat, QTextOption)
 from PySide6.QtWidgets import QAbstractItemView, QCompleter, QLabel, QPlainTextEdit, QTextEdit, QWidget
 
-from . import autoindent, gitutil
+from . import autoindent, findutil, gitutil
 from . import indent as ind
 from . import snippets, textops
 from .highlighter import Highlighter
@@ -857,10 +857,12 @@ class CodeEditor(QPlainTextEdit):
 
     def set_search(self, pattern, flags=QTextDocument.FindFlag(0)) -> int:
         """Evidenzia tutte le corrispondenze (None per spegnere). Ritorna quante sono."""
-        self._search = (pattern, flags) if pattern else None
+        self._search = (pattern if isinstance(pattern, re.Pattern) else (pattern, flags)) if pattern else None
         self._update_extra_selections()
         if not pattern or self.document().characterCount() >= 600_000:
             return 0
+        if isinstance(pattern, re.Pattern):
+            return findutil.count(pattern, self.toPlainText())
         n, pos = 0, 0
         while n < 5000:
             f = self.document().find(pattern, pos, flags)
@@ -919,7 +921,24 @@ class CodeEditor(QPlainTextEdit):
                 s.cursor = f
                 sels.append(s)
 
-        if self._search is not None and self.document().characterCount() < 600_000:
+        if isinstance(self._search, re.Pattern) and self.document().characterCount() < 600_000:
+            hl = QColor(pal["accent"])
+            hl.setAlpha(95)
+            doc, k = self.document(), 0
+            for m in self._search.finditer(self.toPlainText()):
+                if m.end() == m.start():
+                    continue
+                c = QTextCursor(doc)
+                c.setPosition(m.start())
+                c.setPosition(m.end(), QTextCursor.MoveMode.KeepAnchor)
+                s = QTextEdit.ExtraSelection()
+                s.format.setBackground(hl)
+                s.cursor = c
+                sels.append(s)
+                k += 1
+                if k >= 2000:
+                    break
+        elif self._search is not None and self.document().characterCount() < 600_000:
             pat, flags = self._search
             hl = QColor(pal["accent"])
             hl.setAlpha(95)

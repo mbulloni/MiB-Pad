@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDockWidget, QFileDialog
 
 from . import APP_NAME, __version__
 from . import indent as ind
-from . import gitutil, session, sqlformat, textops, updates
+from . import findutil, gitutil, session, sqlformat, textops, updates
 from .editor import CodeEditor
 from .languages import LANGUAGES
 from .palette import Item, Palette
@@ -75,6 +75,8 @@ class FindBar(QWidget):
         self.case = QCheckBox("Maiusc/minusc")
         self.word = QCheckBox("Parola intera")
         self.regex = QCheckBox("Regex")
+        self.regex.setToolTip("Regex (su più righe): \\n o \\r\\n = a capo, \\t = tab; nella sostituzione "
+                              "\\1 o $1 = gruppo catturato")
         self.info = QLabel()
         row = QHBoxLayout(self)
         row.setContentsMargins(6, 4, 6, 4)
@@ -97,30 +99,45 @@ class FindBar(QWidget):
             w.toggled.connect(lambda: self.update_highlights(move=True))
         self.hide()
 
+    # -- pattern -----------------------------------------------------------
+
+    def _compiled(self):
+        text = self.find.text()
+        if not text:
+            return None
+        try:
+            return findutil.compile_pattern(text, regex=self.regex.isChecked(), case=self.case.isChecked(),
+                                            word=self.word.isChecked())
+        except re.error as exc:
+            self.info.setText(f"regex non valida: {exc}")
+            return None
+
+    def _expand(self, m) -> str:
+        return findutil.expand(m, self.repl.text(), regex=self.regex.isChecked())
+
+    @staticmethod
+    def _select(ed: CodeEditor, m) -> None:
+        ed.clear_extra_cursors()
+        ed.select_range(m.start(), m.end() - m.start())
+
     def update_highlights(self, move: bool = False) -> None:
         """Evidenzia tutte le corrispondenze e mostra quante sono; con `move` salta alla prima."""
         ed = self.win.editor()
         if not ed:
             return
-        pat = self._pattern()
-        if pat is None:
+        rx = self._compiled()
+        if rx is None:
             ed.set_search(None)
             if not self.find.text():
                 self.info.setText("")
             return
-        n = ed.set_search(pat, self._flags())
+        n = ed.set_search(rx)
         self.info.setText(f"{n} corrispondenze" if n else "non trovato")
         if move and n:
-            cur = ed.textCursor()
-            cur.setPosition(cur.selectionStart())
-            ed.setTextCursor(cur)
-            found = ed.document().find(pat, cur, self._flags())
-            if found.isNull():
-                found = ed.document().find(pat, 0, self._flags())
-            if not found.isNull():
-                ed.clear_extra_cursors()
-                ed.setTextCursor(found)
-                ed.centerCursor()
+            text = ed.toPlainText()
+            m, _ = findutil.search_forward(rx, text, ed.textCursor().selectionStart())
+            if m:
+                self._select(ed, m)
 
     def hideEvent(self, e) -> None:
         for ed in self.win._all_editors():
@@ -129,89 +146,70 @@ class FindBar(QWidget):
 
     def open(self) -> None:
         ed = self.win.editor()
-        if ed and ed.textCursor().hasSelection() and " " not in ed.textCursor().selectedText():
+        if ed and ed.textCursor().hasSelection() and "\u2029" not in ed.textCursor().selectedText():
             self.find.setText(ed.textCursor().selectedText())
         self.show()
         self.find.setFocus()
         self.find.selectAll()
         self.update_highlights()
 
-    def _flags(self, backward: bool = False) -> QTextDocument.FindFlag:
-        f = QTextDocument.FindFlag(0)
-        if self.case.isChecked():
-            f |= QTextDocument.FindFlag.FindCaseSensitively
-        if self.word.isChecked():
-            f |= QTextDocument.FindFlag.FindWholeWords
-        if backward:
-            f |= QTextDocument.FindFlag.FindBackward
-        return f
-
-    def _pattern(self):
-        text = self.find.text()
-        if not text:
-            return None
-        if self.regex.isChecked():
-            opt = QRegularExpression.PatternOption.NoPatternOption if self.case.isChecked() \
-                else QRegularExpression.PatternOption.CaseInsensitiveOption
-            rx = QRegularExpression(text, opt)
-            if not rx.isValid():
-                self.info.setText("regex non valida")
-                return None
-            return rx
-        return text
+    # -- azioni --------------------------------------------------------------
 
     def step(self, forward: bool) -> bool:
         ed = self.win.editor()
-        pat = self._pattern()
-        if not ed or not pat:
+        rx = self._compiled()
+        if not ed or rx is None:
             return False
-        doc = ed.document()
-        found = doc.find(pat, ed.textCursor(), self._flags(not forward))
-        if found.isNull():
-            wrap = QTextCursor(doc)
-            wrap.movePosition(QTextCursor.MoveOperation.Start if forward else QTextCursor.MoveOperation.End)
-            found = doc.find(pat, wrap, self._flags(not forward))
-            self.info.setText("ricominciato" if not found.isNull() else "non trovato")
+        text = ed.toPlainText()
+        cur = ed.textCursor()
+        if forward:
+            m, wrapped = findutil.search_forward(rx, text, cur.selectionEnd())
         else:
-            self.info.setText("")
-        if not found.isNull():
-            ed.clear_extra_cursors()
-            ed.setTextCursor(found)
-            ed.centerCursor()
-        return not found.isNull()
+            m, wrapped = findutil.search_backward(rx, text, cur.selectionStart())
+        if m is None:
+            self.info.setText("non trovato")
+            return False
+        self.info.setText("ricominciato" if wrapped else "")
+        self._select(ed, m)
+        return True
 
     def replace_one(self) -> None:
         ed = self.win.editor()
-        pat = self._pattern()
-        if not ed or not pat:
+        rx = self._compiled()
+        if not ed or rx is None:
             return
         cur = ed.textCursor()
         if cur.hasSelection():
-            sel = cur.selectedText()
-            ok = (QRegularExpression(f"^(?:{pat.pattern()})$", pat.patternOptions()).match(sel).hasMatch()
-                  if isinstance(pat, QRegularExpression)
-                  else (sel == pat if self.case.isChecked() else sel.lower() == pat.lower()))
-            if ok:
-                cur.insertText(self.repl.text())
+            m = rx.fullmatch(ed.toPlainText(), cur.selectionStart(), cur.selectionEnd())
+            if m:
+                cur.insertText(self._expand(m))
+                ed.setTextCursor(cur)
         self.step(True)
 
     def replace_all(self) -> None:
+        """Sostituisce tutto (o solo nella selezione, se c'è) in un unico passo di annulla."""
         ed = self.win.editor()
-        pat = self._pattern()
-        if not ed or not pat:
+        rx = self._compiled()
+        if not ed or rx is None:
             return
-        n = 0
+        text = ed.toPlainText()
+        sel = ed.textCursor()
+        # una selezione limita l'ambito solo se l'hai fatta tu: la corrispondenza corrente (selezionata
+        # dalla ricerca mentre scrivi) non conta
+        scoped = sel.hasSelection() and rx.fullmatch(text, sel.selectionStart(), sel.selectionEnd()) is None
+        lo, hi = (sel.selectionStart(), sel.selectionEnd()) if scoped else (0, len(text))
+        found = list(rx.finditer(text, lo, hi))
+        if not found:
+            self.info.setText("non trovato")
+            return
         cur = QTextCursor(ed.document())
         cur.beginEditBlock()
-        while True:
-            found = ed.document().find(pat, cur, self._flags())
-            if found.isNull():
-                break
-            found.insertText(self.repl.text())
-            cur = found
-            n += 1
+        for m in reversed(found):         # dal fondo, così le posizioni restano valide
+            cur.setPosition(m.start())
+            cur.setPosition(m.end(), QTextCursor.MoveMode.KeepAnchor)
+            cur.insertText(self._expand(m))
         cur.endEditBlock()
-        self.info.setText(f"{n} sostituzioni")
+        self.info.setText(f"{len(found)} sostituzioni" + (" nella selezione" if scoped else ""))
 
 
 class UpdateWorker(QThread):

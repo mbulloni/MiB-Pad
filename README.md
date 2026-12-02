@@ -32,7 +32,8 @@ non viene toccata. Una copia di sviluppo (non installata con `install.sh`) apre 
 ![Palette comandi](docs/img/palette.png)
 
 **Editor:** schede, codifica (UTF-8, UTF-8 con BOM, Latin-1, Windows-1252, UTF-16) e fine riga (LF/CRLF),
-cerca/sostituisci con regex che evidenzia tutte le corrispondenze mentre scrivi, cerca e sostituisci nei file,
+cerca/sostituisci con regex su più righe (`\n`, `\r\n`, `\t`, gruppi `\1` / `$1`) che evidenzia tutte le corrispondenze
+mentre scrivi, cerca e sostituisci nei file,
 segnalibri, 12 linguaggi, 7 temi, minimappa, vista divisa, ricarica automatica dei file modificati da altri
 programmi, macro registrabili e salvabili.
 
