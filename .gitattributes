@@ -1,0 +1,6 @@
+# non finiscono nell'archivio delle release (git archive)
+docs/ export-ignore
+tests/ export-ignore
+scripts/screenshots.py export-ignore
+.gitattributes export-ignore
+.gitignore export-ignore
