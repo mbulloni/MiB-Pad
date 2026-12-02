@@ -1,5 +1,11 @@
 # Novità
 
+## 0.4.2
+- Formattatore SQL: **Comprimi / espandi** (`Ctrl+Alt+K`) alterna tra una riga per istruzione e il testo formattato;
+  «Espandi (annulla la compressione)» rimette l'impaginazione, e `Ctrl+Z` annulla in un solo passo
+- «Comprimi su una riga» ora mette **una riga per istruzione** (prima un intero script finiva su una riga sola),
+  mantiene le righe `DELIMITER` e funziona anche sulle stored procedure; i commenti `--` diventano `/* */`
+
 ## 0.4.1
 - Formattatore SQL: ora formatta anche **dentro** le stored procedure, le funzioni e i trigger. Ogni istruzione
   del corpo viene formattata fino al `;`, i blocchi `IF/ELSEIF/ELSE`, `WHILE`, `LOOP`, `REPEAT`, `CASE`,

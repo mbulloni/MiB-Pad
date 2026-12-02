@@ -100,7 +100,8 @@ WHERE a.x = 1                                       AND a.y = 2
 Gestisce SELECT/INSERT/UPDATE/DELETE, JOIN con ON, sottoquery, CTE (`WITH`), UNION, `CASE`, funzioni con molti
 argomenti, `CREATE TABLE` con tipi allineati, transazioni, commenti `--` e `/* */`. Opzioni: maiuscole/minuscole
 di parole chiave e funzioni, virgola a fine o inizio riga, larghezza massima, righe vuote tra le istruzioni.
-Inoltre «Comprimi su una riga» e «Parole chiave MAIUSCOLE/minuscole».
+Inoltre «Comprimi / espandi» (`Ctrl+Alt+K`: una riga per istruzione, e di nuovo formattato; `Ctrl+Z` annulla) e
+«Parole chiave MAIUSCOLE/minuscole».
 
 **Stored procedure, funzioni, trigger.** Il corpo viene formattato istruzione per istruzione fino al `;`;
 `IF/ELSEIF/ELSE`, `WHILE`, `LOOP`, `REPEAT`, `CASE`, `BEGIN … END`, cursori e gestori (`DECLARE`) vengono rientrati,

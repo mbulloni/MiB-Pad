@@ -1,7 +1,7 @@
 import pytest
 
-from mibpad.sqlformat import (SqlOptions, change_keyword_case, compact_sql, format_sql, statement_range,
-                              tokenize)
+from mibpad.sqlformat import (SqlOptions, change_keyword_case, compact_sql, format_sql, is_compact,
+                              statement_range, tokenize)
 
 BIG = ("select a.id, a.name, count(*) as n, case when a.x>1 then 'big' else 'small' end as size from "
        "customers a left join orders o on o.cid=a.id and o.status='open' where a.active=1 and "
@@ -399,3 +399,34 @@ def test_large_procedure_is_fast_and_idempotent():
     assert time.time() - t0 < 5
     assert r.verbatim == 0 and r.failed == 0 and r.inside == 1600
     assert sf_ex(r.text).text == r.text
+
+
+def test_compact_is_one_line_per_statement_and_reversible():
+    q = "select a,b from t where x=1;\nselect c, count(*) from u group by c order by 2 desc;"
+    c = compact_sql(q)
+    assert c == "SELECT a, b FROM t WHERE x = 1;\nSELECT c, COUNT(*) FROM u GROUP BY c ORDER BY 2 DESC;"
+    assert is_compact(c) and not is_compact(format_sql(q))
+    assert format_sql(c) == format_sql(q)              # «espandi» ridà lo stesso testo formattato
+    assert compact_sql(format_sql(q)) == c
+
+
+def test_compact_keeps_delimiter_lines_and_procedures_separable():
+    p = "DELIMITER $$\ncreate procedure p() begin -- uno\n if a>1 then select 1; end if; end$$\nDELIMITER ;"
+    c = compact_sql(p)
+    assert c == ("DELIMITER $$\nCREATE PROCEDURE p() BEGIN /* uno */ IF a > 1 THEN SELECT 1; END IF; END$$\n"
+                 "DELIMITER ;")
+    assert is_compact(c)
+    assert format_sql(c) == ("DELIMITER $$\nCREATE PROCEDURE p()\nBEGIN /* uno */\n    IF a > 1 THEN\n"
+                             "        SELECT 1;\n    END IF;\nEND$$\nDELIMITER ;")
+
+
+def test_compact_comments_cannot_swallow_the_rest():
+    c = compact_sql("select a -- fine riga */ strano\nfrom t")
+    assert "\n" not in c and c.endswith("FROM t") and "* /" in c
+
+
+def test_is_compact_edge_cases():
+    assert not is_compact("")
+    assert is_compact("select 1")
+    assert is_compact("select 1;\nselect 2;")
+    assert not is_compact("select 1\nfrom t")

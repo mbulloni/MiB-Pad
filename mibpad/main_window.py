@@ -602,7 +602,9 @@ class MainWindow(QMainWindow):
         q = mb.addMenu("&SQL")
         self._act(q, "Formatta SQL (selezione o documento)", lambda: self.sql_run("format"), "Ctrl+Alt+F")
         self._act(q, "Formatta l'istruzione corrente", lambda: self.sql_run("statement"), "Ctrl+Alt+Shift+F")
+        self._act(q, "Comprimi / espandi (alterna)", lambda: self.sql_run("toggle"), "Ctrl+Alt+K")
         self._act(q, "Comprimi su una riga", lambda: self.sql_run("compact"))
+        self._act(q, "Espandi (annulla la compressione)", lambda: self.sql_run("format"))
         q.addSeparator()
         self._act(q, "Parole chiave MAIUSCOLE", lambda: self.sql_run("upper"))
         self._act(q, "Parole chiave minuscole", lambda: self.sql_run("lower"))
@@ -1274,6 +1276,8 @@ class MainWindow(QMainWindow):
         trail = chunk[len(chunk.rstrip()):]
         opts = self._sql_options(ed)
         report = None
+        if kind == "toggle":
+            kind = "format" if sqlformat.is_compact(core) else "compact"
         if kind in ("format", "statement"):
             report = sqlformat.format_sql_ex(core, opts)
             res = report.text
@@ -1301,7 +1305,8 @@ class MainWindow(QMainWindow):
         c.endEditBlock()
         c.setPosition(min(a + len(new), ed.document().characterCount() - 1))
         ed.setTextCursor(c)
-        self.statusBar().showMessage(self._sql_report(report, "SQL formattato"), 8000)
+        label = "SQL compresso (Ctrl+Z per annullare)" if kind == "compact" else "SQL formattato"
+        self.statusBar().showMessage(self._sql_report(report, label), 8000)
 
     # ---------------------------------------------------------------- macro
 

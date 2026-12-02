@@ -1264,26 +1264,62 @@ def format_sql(text: str, opts: SqlOptions | None = None) -> str:
     return format_sql_ex(text, opts).text
 
 
-def compact_sql(text: str, opts: SqlOptions | None = None) -> str:
-    """Tutto su una riga (i commenti `--` diventano `/* */`)."""
-    o = opts or SqlOptions()
-    f = _Formatter(o)
-    toks = tokenize(text)
+def _compact_stmt(st: _Stmt, f: "_Formatter", delim: str) -> str:
+    """Un'istruzione su una sola riga; i commenti `--` diventano `/* */` (altrimenti coprirebbero il resto)."""
     parts: list[str] = []
     prev = prev2 = None
+    toks = st.toks
     for i, t in enumerate(toks):
         nxt = toks[i + 1] if i + 1 < len(toks) else None
         txt = f.text(t, nxt)
         if t.kind == "lcomment":
-            txt = "/* " + t.text.lstrip("-# ").rstrip() + " */"
-        if parts and (f.need_space(prev, t, nxt, prev2) or t.kind in ("lcomment", "bcomment")):
+            txt = "/* " + t.text.lstrip("-# ").rstrip().replace("*/", "* /") + " */"
+        elif t.kind == "bcomment":
+            txt = re.sub(r"\s+", " ", t.text)
+        if parts and (f.need_space(prev, t, nxt, prev2) or t.kind in COMMENTS):
             parts.append(" ")
         elif parts and t.kind == "(" and prev is not None and prev.kind == "word" and \
                 prev.text.upper() in SPACE_BEFORE_PAREN:
             parts.append(" ")
         parts.append(txt)
         prev, prev2 = t, prev
+    if st.semi is not None:
+        parts.append(st.semi.text)
     return "".join(parts)
+
+
+def compact_sql(text: str, opts: SqlOptions | None = None) -> str:
+    """Ogni istruzione su una riga sola (una riga per istruzione)."""
+    o = opts or SqlOptions()
+    f = _Formatter(o)
+    out: list[str] = []
+    for kind, seg, delim in _segments(text):
+        if kind == "directive":
+            out.append(seg)
+            continue
+        for st in _split_statements(tokenize(seg, delim), delim != ";"):
+            if st.go:
+                out.append(st.toks[0].text)
+            elif st.toks or st.semi is not None:
+                out.append(_compact_stmt(st, f, delim))
+    res = "\n".join(out)
+    return res + ("\n" if text.endswith("\n") and not res.endswith("\n") else "")
+
+
+def is_compact(text: str) -> bool:
+    """Ogni istruzione sta già su una sola riga?"""
+    seen = False
+    for kind, seg, delim in _segments(text):
+        if kind != "code":
+            continue
+        for st in _split_statements(tokenize(seg, delim), delim != ";"):
+            if not st.toks:
+                continue
+            seen = True
+            end = st.semi.end if st.semi else st.toks[-1].end
+            if "\n" in seg[st.toks[0].start:end]:
+                return False
+    return seen
 
 
 def change_keyword_case(text: str, mode: str, function_mode: str | None = None) -> str:

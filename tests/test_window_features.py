@@ -67,6 +67,29 @@ def test_sql_select_all_on_a_stored_procedure_script(winenv):
     w.close()
 
 
+def test_sql_compress_expand_toggle_and_undo(winenv):
+    w = new_window(winenv)
+    ed = w.editor()
+    ed.set_language("sql")
+    ed.setPlainText("select a,b\nfrom t\nwhere x=1;\nselect c from u;")
+    w.sql_run("toggle")                                  # su più righe -> comprime
+    assert ed.toPlainText() == "SELECT a, b FROM t WHERE x = 1;\nSELECT c FROM u;"
+    assert "compresso" in w.statusBar().currentMessage()
+    w.sql_run("toggle")                                  # ogni istruzione su una riga -> espande
+    expanded = "SELECT\n    a,\n    b\nFROM t\nWHERE x = 1;\n\nSELECT c\nFROM u;"
+    assert ed.toPlainText() == expanded
+    w.sql_run("compact")
+    assert ed.toPlainText() != expanded
+    ed.undo()                                            # un solo passo di annulla
+    assert ed.toPlainText() == expanded
+    ed.setPlainText("select a from t where x=1")
+    w.sql_run("format")                                  # «Espandi (annulla la compressione)»
+    assert ed.toPlainText() == "SELECT a\nFROM t\nWHERE x = 1"
+    w._actions_by_text["Comprimi / espandi (alterna)"].trigger()
+    assert ed.toPlainText() == "SELECT a FROM t WHERE x = 1"
+    w.close()
+
+
 def test_sql_inside_code_keeps_base_indent(winenv):
     w = new_window(winenv)
     ed = w.editor()
