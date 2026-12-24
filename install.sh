@@ -3,6 +3,7 @@
 #
 #   ./install.sh              installa o aggiorna da questa cartella
 #   ./install.sh --update     come sopra, usato dall'aggiornamento integrato (non tocca le librerie di sistema)
+#   ./install.sh --repair     come install: ricrea l'ambiente Python se non funziona più (dopo un upgrade di Ubuntu)
 #   ./install.sh --uninstall  rimuove programma, comando, voce di menu e icona (le impostazioni restano)
 #
 # Dove: programma in ~/.local/share/mib-pad/app, ambiente Python in ~/.local/share/mib-pad/venv,
@@ -43,10 +44,24 @@ PYCHECK
 mkdir -p "$BASE" "$(dirname "$BIN")" "$(dirname "$DESKTOP")"
 
 # 1. ambiente Python e librerie (prima di toccare il programma: se fallisce, la versione installata resta com'è)
+# Dopo un aggiornamento di Ubuntu il Python di sistema cambia versione (es. 3.12 → 3.13/3.14): l'ambiente
+# creato prima punta a un interprete che non c'è più, oppure ha le librerie compilate per la versione vecchia.
+# In questi casi lo ricreo da zero.
 need_pip=0
-if [[ ! -x "$VENV/bin/python" ]]; then
-  say "Creo l'ambiente Python…"
+sys_ver="$("$PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+# versione con cui è stato creato l'ambiente (bin/python può puntare a /usr/bin/python3, che ora è un'altra versione)
+venv_ver="$(sed -n 's/^version[_a-z]* *= *\([0-9]*\.[0-9]*\).*/\1/p' "$VENV/pyvenv.cfg" 2>/dev/null | head -n 1 || true)"
+run_ver="$("$VENV/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
+if [[ -z "$run_ver" || "$run_ver" != "$sys_ver" || ( -n "$venv_ver" && "$venv_ver" != "$sys_ver" ) ]]; then
+  if [[ -e "$VENV" || -L "$VENV/bin/python" ]]; then
+    say "L'ambiente Python non è più valido (Python ${venv_ver:-$run_ver}, ora $sys_ver): lo ricreo…"
+  else
+    say "Creo l'ambiente Python…"
+  fi
+  rm -rf "$VENV"
   "$PY" -m venv "$VENV"
+  need_pip=1
+elif ! "$VENV/bin/python" -c 'import PySide6.QtWidgets' >/dev/null 2>&1; then
   need_pip=1
 fi
 if [[ ! -f "$APP/requirements.txt" ]] || ! cmp -s "$SRC/requirements.txt" "$APP/requirements.txt"; then
@@ -93,6 +108,12 @@ fi
   if [[ -n "$LD_EXTRA" ]]; then
     echo "LD_LIBRARY_PATH=\"$LD_EXTRA\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\" \\"
   fi
+  echo "if ! \"$VENV/bin/python\" -c 'import PySide6' >/dev/null 2>&1; then"
+  echo "  echo \"MiB-Pad: l'ambiente Python non funziona più (succede dopo un aggiornamento di Ubuntu).\" >&2"
+  echo "  echo \"Per ripararlo:  bash $APP/install.sh --repair\" >&2"
+  echo "  command -v notify-send >/dev/null && notify-send 'MiB-Pad non si avvia' 'Ambiente Python da ricreare: bash $APP/install.sh --repair'"
+  echo "  exit 1"
+  echo "fi"
   echo "PYTHONPATH=\"$APP\" exec \"$VENV/bin/python\" -m mibpad \"\$@\""
 } > "$BIN"
 chmod +x "$BIN"
